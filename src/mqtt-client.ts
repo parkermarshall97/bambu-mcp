@@ -10,6 +10,26 @@ export interface MQTTConfig {
   model?: string;
 }
 
+/** Incremental reports carry only what changed; a full one always has these. */
+export function isFullReport(payload: Buffer): boolean {
+  try {
+    const print = JSON.parse(payload.toString())?.print;
+    return print?.gcode_state !== undefined && print?.mc_percent !== undefined && print?.ams !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+export function assertAccepted(response: any): void {
+  const result = String(response?.result ?? "").toLowerCase();
+  if ((result && result !== "success") || response?.err_code) {
+    const reason = response?.reason || response?.err_code || "no reason given";
+    throw new Error(
+      `The printer refused the command (${reason}). LAN Only Mode and Developer Mode must both be on for this.`,
+    );
+  }
+}
+
 export class BambuMQTTClient {
   private client: mqtt.MqttClient | null = null;
   private config: MQTTConfig;
@@ -52,6 +72,8 @@ export class BambuMQTTClient {
         protocol: "mqtts",
         username: this.config.username,
         password: this.config.password,
+        // Printers present a certificate for their serial number, signed by
+        // Bambu's own CA, so normal checks can't pass on a local address.
         rejectUnauthorized: false,
         reconnectPeriod: 0,
         connectTimeout: 10000,
@@ -194,7 +216,7 @@ export class BambuMQTTClient {
           const response = JSON.parse(payload.toString());
           const responseData = response[type];
           if (responseData && responseData.sequence_id === sequenceId) {
-            this.client!.removeListener("message", responseHandler);
+            this.client?.removeListener("message", responseHandler);
             clearTimeout(timer);
             resolve(responseData);
           }
@@ -205,24 +227,43 @@ export class BambuMQTTClient {
 
       this.client.publish(topic, JSON.stringify(message), (err) => {
         if (err) {
-          this.client!.removeListener("message", responseHandler);
+          clearTimeout(timer);
+          this.client?.removeListener("message", responseHandler);
           reject(err);
         }
       });
 
       const timer = setTimeout(() => {
-        this.client!.removeListener("message", responseHandler);
-        reject(new Error(`Command '${command}' timed out after 10s`));
+        this.client?.removeListener("message", responseHandler);
+        reject(new Error(`The printer did not answer the '${cmd}' command. It may still have received it, so check the status before trying again.`));
       }, 10000);
     });
   }
 
   // === Status ===
 
-  async requestStatus(): Promise<PrinterStatus> {
-    await this.sendCommand("pushing.pushall", {}, false);
-    await new Promise((r) => setTimeout(r, 2000));
-    return this.getCachedStatus();
+  /** Asks for a full report and waits for it, so decisions never use old data. */
+  async requestStatus(timeoutMs = 20000): Promise<PrinterStatus> {
+    const client = this.client;
+    if (!client || !this.connected) throw new Error("The printer is not connected.");
+    return new Promise((resolve, reject) => {
+      const finish = (error?: Error) => {
+        clearTimeout(timer);
+        client.removeListener("message", onMessage);
+        if (error) reject(error);
+        else resolve(this.getCachedStatus());
+      };
+      // Registered after the connect-time listener, so the cache is already updated.
+      const onMessage = (_topic: string, payload: Buffer) => {
+        if (isFullReport(payload)) finish();
+      };
+      const timer = setTimeout(
+        () => finish(new Error("The printer did not send a full status report in time.")),
+        timeoutMs,
+      );
+      client.on("message", onMessage);
+      this.sendCommand("pushing.pushall", {}, false).catch(finish);
+    });
   }
 
   getCachedStatus(): PrinterStatus {
@@ -237,192 +278,48 @@ export class BambuMQTTClient {
     };
   }
 
-  async getVersion(): Promise<any> {
-    return this.sendCommand("info.get_version");
-  }
-
   // === Print Control ===
 
-  async stopPrint(): Promise<any> {
-    return this.sendCommand("print.stop");
+  async stopPrint(): Promise<void> {
+    assertAccepted(await this.sendCommand("print.stop"));
   }
 
-  async pausePrint(): Promise<any> {
-    return this.sendCommand("print.pause");
+  async pausePrint(): Promise<void> {
+    assertAccepted(await this.sendCommand("print.pause"));
   }
 
-  async resumePrint(): Promise<any> {
-    return this.sendCommand("print.resume");
+  async resumePrint(): Promise<void> {
+    assertAccepted(await this.sendCommand("print.resume"));
   }
 
-  async setPrintSpeed(speed: number): Promise<any> {
-    return this.sendCommand("print.print_speed", { param: speed.toString() });
-  }
-
-  async sendGcode(gcode: string): Promise<any> {
-    return this.sendCommand("print.gcode_line", { param: gcode });
-  }
-
+  /** Starts a sliced 3MF that is in the printer's top folder. */
   async printFile(options: {
     file: string;
-    path?: string;
-    plate?: number;
-    ams_mapping?: number[];
-    bed_type?: string;
-    bed_leveling?: boolean;
-    flow_cali?: boolean;
-    vibration_cali?: boolean;
-    layer_inspect?: boolean;
-    timelapse?: boolean;
-    use_ams?: boolean;
-    nozzle_offset_cali?: boolean;
-  }): Promise<any> {
-    if (options.file.toLowerCase().endsWith(".3mf")) {
-      return this.print3mfFile(options);
-    }
-    return this.printGcodeFile(options);
-  }
-
-  private async printGcodeFile(options: {
-    file: string;
-    path?: string;
-    bed_type?: string;
-    bed_leveling?: boolean;
-    flow_cali?: boolean;
-    vibration_cali?: boolean;
-    layer_inspect?: boolean;
-    timelapse?: boolean;
-    use_ams?: boolean;
-  }): Promise<any> {
-    const dir = (options.path || "/cache/").replace(/\/$/, "");
-    return this.sendCommand("print.gcode_file", {
-      param: `${dir}/${options.file}`,
-      subtask_name: options.file,
-      bed_type: options.bed_type || "auto",
-      bed_leveling: options.bed_leveling !== false,
-      flow_cali: options.flow_cali === true,
-      vibration_cali: options.vibration_cali === true,
-      layer_inspect: options.layer_inspect || false,
-      timelapse: options.timelapse || false,
-      use_ams: options.use_ams !== false,
-    });
-  }
-
-  private async print3mfFile(options: {
-    file: string;
-    path?: string;
-    plate?: number;
-    ams_mapping?: number[];
-    bed_type?: string;
-    bed_leveling?: boolean;
-    flow_cali?: boolean;
-    vibration_cali?: boolean;
-    layer_inspect?: boolean;
-    timelapse?: boolean;
-    use_ams?: boolean;
-    nozzle_offset_cali?: boolean;
-  }): Promise<any> {
-    const plate = options.plate || 1;
-    const useAms = options.use_ams !== false;
-    const amsMapping = options.ams_mapping || [0];
-    const h2d = this.isH2D();
-
-    let url: string;
-    if (h2d) {
-      const dir = (options.path || "/").replace(/\/$/, "");
-      url = dir ? `ftp:///${dir}/${options.file}` : `ftp:///${options.file}`;
-    } else {
-      const dir = (options.path || "/cache/").replace(/\/$/, "");
-      url = `file:///sdcard${dir}/${options.file}`;
-    }
-
-    const params: Record<string, any> = {
-      param: `Metadata/plate_${plate}.gcode`,
-      url,
-      subtask_name: options.file,
-      project_id: "0",
-      profile_id: "0",
-      task_id: "0",
-      subtask_id: "0",
-      bed_type: options.bed_type || "auto",
-      bed_leveling: options.bed_leveling !== false,
-      flow_cali: options.flow_cali === true,
-      vibration_cali: options.vibration_cali === true,
-      layer_inspect: options.layer_inspect || false,
-      timelapse: options.timelapse || false,
-      use_ams: useAms,
-      ams_mapping: amsMapping,
-    };
-
-    // H2D-specific handling
-    if (h2d) {
-      // nozzle_offset_cali: 0=off, 1=on, 2=auto (dual nozzle alignment check)
-      params.nozzle_offset_cali = options.nozzle_offset_cali ? 1 : 0;
-    } else {
-      // HA integration doesn't send file/md5 for H2D
-      params.file = options.file;
-    }
-
-    return this.sendCommand("print.project_file", params);
-  }
-
-  // === AMS / Filament ===
-
-  async changeFilament(tray: number, targetTemp?: number): Promise<any> {
-    const params: Record<string, any> = { target: tray };
-    if (targetTemp !== undefined) {
-      params.curr_temp = targetTemp;
-      params.tar_temp = targetTemp;
-    }
-    return this.sendCommand("print.ams_change_filament", params);
-  }
-
-  async unloadFilament(): Promise<any> {
-    return this.sendCommand("print.unload_filament");
-  }
-
-  // === LED ===
-
-  async setLED(
-    mode: "on" | "off",
-    node: string = "chamber_light",
-  ): Promise<any> {
-    return this.sendCommand("system.ledctrl", {
-      led_node: node,
-      led_mode: mode,
-      led_on_time: 500,
-      led_off_time: mode === "on" ? 0 : 500,
-      loop_times: mode === "on" ? 1 : 0,
-      interval_time: 0,
-    });
-  }
-
-  // === Camera ===
-
-  async setCameraRecording(enabled: boolean): Promise<any> {
-    return this.sendCommand("camera.ipcam_record_set", {
-      control: enabled ? "enable" : "disable",
-    });
-  }
-
-  async setTimelapse(enabled: boolean): Promise<any> {
-    return this.sendCommand("camera.ipcam_timelapse", {
-      control: enabled ? "enable" : "disable",
-    });
-  }
-
-  // === Hardware ===
-
-  async setNozzle(diameter: number): Promise<any> {
-    return this.sendCommand("print.set_accessories", {
-      accessory_type: "nozzle",
-      nozzle_diameter: diameter.toString(),
-    });
-  }
-
-  async skipObjects(objectIds: number[]): Promise<any> {
-    return this.sendCommand("print.skip_objects", {
-      obj_list: objectIds,
-    });
+    plate: number;
+    amsMapping: number[];
+    timelapse: boolean;
+  }): Promise<void> {
+    const h2 = this.isH2D();
+    assertAccepted(
+      await this.sendCommand("print.project_file", {
+        param: `Metadata/plate_${options.plate}.gcode`,
+        url: h2 ? `ftp:///${options.file}` : `file:///sdcard/${options.file}`,
+        subtask_name: options.file,
+        project_id: "0",
+        profile_id: "0",
+        task_id: "0",
+        subtask_id: "0",
+        bed_type: "auto",
+        bed_leveling: true,
+        flow_cali: false,
+        vibration_cali: false,
+        layer_inspect: false,
+        timelapse: options.timelapse,
+        use_ams: true,
+        ams_mapping: options.amsMapping,
+        // H2 printers reject the "file" field and expect this one instead.
+        ...(h2 ? { nozzle_offset_cali: 0 } : { file: options.file }),
+      }),
+    );
   }
 }

@@ -1,211 +1,71 @@
 # Bambu MCP
 
-A [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) server for controlling Bambu Lab 3D printers. Manage one printer or an entire fleet from any MCP-compatible AI assistant.
+Lets an AI assistant start, pause, resume and cancel prints on a Bambu Lab printer, and only after you say yes to each one. It is the printer-control companion to the `bambu-studio-ai` skill, which finds, designs, checks and previews models.
 
-## Features
+Forked from [griches/bambu-mcp](https://github.com/griches/bambu-mcp) and deliberately much smaller. See [CHANGELOG.md](CHANGELOG.md) for what was removed and why.
 
-- **Multi-printer fleet management** — target a specific printer, all printers, or auto-select when only one is configured
-- **Full print control** — start, pause, resume, stop prints and skip objects mid-print. Auto-detects the correct plate in multi-plate 3MF files
-- **File management** — list, upload, download, and delete files via FTP
-- **Hardware control** — lights, temperatures, speed profiles, nozzle configuration
-- **AMS support** — change filament trays, unload filament
-- **Camera** — enable/disable recording and timelapse
-- **Raw G-code** — send custom commands with safety limits
-- **Persistent config** — printer credentials saved to `~/.bambu-mcp/printers.json`
+## How a print starts
 
-## Supported Printers
+1. You review and slice the model in Bambu Studio, then export the sliced plate (`.gcode.3mf`).
+2. The assistant uploads the file. Nothing prints yet.
+3. The assistant asks to start it. The server checks the file against the printer and describes the print: plate, filament, AMS slot, build plate and time.
+4. You say yes. The assistant passes back a one-time code and the print starts.
+5. The server reports success only when the printer itself says it has started.
 
-Tested with:
-- Bambu Lab P1S
-- Bambu Lab H2D
-- Bambu Lab A1 Mini
+Pausing, resuming and canceling work the same way. For an emergency, use the printer's screen: it is always faster.
 
-Should work with any Bambu Lab printer that supports MQTT over LAN (X1C, X1, P1P, A1, etc.).
+The code makes sure every action is described first. It can't prove that a person said yes, so **don't set your assistant to always allow** `start_print`, `pause_print`, `resume_print` or `cancel_print`.
 
-## Printer Setup
+## It refuses to print when
 
-Before using this MCP server, each printer must be configured for local access:
+- the file isn't sliced, or was sliced for another printer model or nozzle size
+- the file has several plates and you haven't said which one
+- the filament's material and color don't match exactly one loaded AMS slot, and you haven't chosen a slot
+- the printer is busy, or the file or loaded filament changed after you said yes
 
-1. **Enable LAN Only Mode** — On the printer's touchscreen, go to **Settings > Network** and switch to **LAN Only Mode**. This is required for local MQTT commands (including starting prints) to work. Cloud mode blocks local print commands.
-
-2. **Enable Developer Mode** — On the printer's touchscreen, go to **Settings > Network > LAN Only Mode** and enable **Developer Mode**. This allows third-party tools to send commands over the local network.
-
-3. **Note the access code** — After enabling LAN Only / Developer Mode, a new **Access Code** will be shown on the printer screen. You'll need this to connect.
-
-> **Note:** Enabling LAN Only Mode means you lose cloud features (remote monitoring via Bambu Handy app, cloud printing). All control must be done locally.
-
-## System Requirements
-
-- **Node.js** 18+
-- Bambu Lab printer(s) on the same local network
-- Printer in **LAN Only Mode** with **Developer Mode** enabled
-- Printer **access code** and **serial number** (found in printer Settings > WLAN / Device)
-
-## Installation
-
-### Quick Start with npx
-
-```bash
-npx @griches/bambu-mcp
-```
-
-### Claude Code
-
-```bash
-claude mcp add bambu -- npx @griches/bambu-mcp
-```
-
-### Claude Desktop
-
-Add to your `claude_desktop_config.json`:
-
-```json
-{
-  "mcpServers": {
-    "bambu": {
-      "command": "npx",
-      "args": ["@griches/bambu-mcp"]
-    }
-  }
-}
-```
-
-### Build from Source
-
-```bash
-git clone https://github.com/griches/bambu-mcp.git
-cd bambu-mcp
-npm install
-npm run build
-```
-
-Then configure with the absolute path:
-
-```json
-{
-  "mcpServers": {
-    "bambu": {
-      "command": "node",
-      "args": ["/absolute/path/to/bambu-mcp/dist/index.js"]
-    }
-  }
-}
-```
-
-## Adding Printers
-
-Once the server is running, add printers using the `add_printer` tool. You'll need the following from each printer:
-
-- **IP Address** — found on the printer's touchscreen under Settings > WLAN, or in Bambu Studio's Device tab
-- **Access Code** — found on the touchscreen under Settings > WLAN, or in Bambu Studio's Device tab
-- **Serial Number** — found on the touchscreen under Settings > Device, or in Bambu Studio's Device tab
-
-Example (via an AI assistant):
-
-> "Add my P1S at 192.168.0.136 with access code 30430928 and serial 01P00A3B0900744"
-
-Printer configurations are saved to `~/.bambu-mcp/printers.json` and automatically reconnect on server restart.
+Printing from the external spool isn't supported. Use Bambu Studio for that.
 
 ## Tools
 
-### Management
+| Tool | What it does | Needs your yes |
+|---|---|---|
+| `list_printers` | Saved printers and whether they are connected | No |
+| `reconnect_printer` | Connect again after the printer was off | No |
+| `get_status` | Progress, temperatures and loaded filament | No |
+| `list_files` | `.3mf` files on the printer | No |
+| `upload_file` | Copy a sliced file to the printer | No |
+| `start_print` | Start a print | Every time |
+| `pause_print`, `resume_print`, `cancel_print` | Control the current print | Every time |
 
-| Tool | Description |
-|------|-------------|
-| `add_printer` | Add a printer to the fleet (IP, access code, serial number) |
-| `remove_printer` | Remove a printer and disconnect |
-| `reconnect_printer` | Reconnect a printer (or all) after network changes |
-| `list_printers` | List all configured printers with connection status |
+## Printer settings
 
-### Status
+Sending commands needs **LAN Only Mode** and **Developer Mode**, both on the printer's touchscreen. While they are on, the printer is disconnected from Bambu's cloud, so Bambu Handy and cloud printing don't work, and anyone on your network with the access code can control the printer. Turn them off to get the cloud features back.
 
-| Tool | Description |
-|------|-------------|
-| `get_status` | Get printer status — print progress, temperatures, speed, AMS, lights |
-| `get_version` | Get firmware and module version information |
+## Install
 
-### Print Control
+Needs Node.js 22 or newer. Don't use `npx @griches/bambu-mcp`: that package name isn't published by this project.
 
-| Tool | Description |
-|------|-------------|
-| `start_print` | Start printing a file from the printer's SD card. Auto-detects plate number for 3MF files |
-| `pause_print` | Pause the current print |
-| `resume_print` | Resume a paused print |
-| `stop_print` | Cancel the current print |
-| `skip_objects` | Skip specific objects in a multi-object print |
-
-### Hardware
-
-| Tool | Description |
-|------|-------------|
-| `set_speed` | Set print speed — silent, standard, sport, ludicrous, or custom % |
-| `set_light` | Control chamber and work lights |
-| `set_temperature` | Set nozzle or bed temperature (with safety limits) |
-| `set_nozzle` | Set nozzle diameter for profile selection |
-
-### File Management
-
-| Tool | Description |
-|------|-------------|
-| `list_files` | List files on the printer's SD card |
-| `upload_file` | Upload a .3mf or .gcode file to the printer |
-| `download_file` | Download a file from the printer |
-| `delete_file` | Delete a file from the printer |
-
-### Camera
-
-| Tool | Description |
-|------|-------------|
-| `set_recording` | Enable or disable camera recording |
-| `set_timelapse` | Enable or disable timelapse recording |
-
-### AMS / Filament
-
-| Tool | Description |
-|------|-------------|
-| `change_filament` | Change to a different AMS filament tray |
-| `unload_filament` | Unload filament from the extruder |
-
-### G-code
-
-| Tool | Description |
-|------|-------------|
-| `send_gcode` | Send raw G-code commands (dangerous commands blocked for safety) |
-
-### Security
-
-| Tool | Description |
-|------|-------------|
-| `sign_message` | Sign a message with the Bambu Lab X.509 certificate |
-
-## Printer Targeting
-
-Every printer-targeting tool accepts an optional `printer` parameter:
-
-- **Specific printer** — use the printer ID (e.g. `"p1s-alpha"`)
-- **All printers** — use `"all"` to run the command on every connected printer in parallel
-- **Auto-select** — omit the parameter and it will auto-select if only one printer is configured
-
-## Connection Details
-
-This server communicates with printers using:
-
-- **MQTT** (port 8883, TLS) — for commands and status updates
-- **FTP** (port 990, implicit FTPS) — for file operations
-
-Printers must be in **LAN Only Mode** with **Developer Mode** enabled. See [Printer Setup](#printer-setup) above.
-
-## X.509 Certificate Authentication
-
-Post-January 2025 firmware requires certificate-based authentication for local access. This server includes the publicly extracted X.509 certificate from the Bambu Connect desktop application by default.
-
-To override with your own certificate, set these environment variables:
-
-```bash
-export BAMBU_APP_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----"
-export BAMBU_APP_CERTIFICATE="-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----"
+```
+npm ci --ignore-scripts
+npm run build
+claude mcp add bambu -- node /full/path/to/bambu-mcp/dist/index.js
 ```
 
-## License
+Save your printer from a terminal, so the access code never goes through a chat:
 
-MIT
+```
+node dist/index.js setup --id a1 --name "My A1" --host 192.168.1.50 --serial SERIAL --model A1
+```
+
+It then asks for the access code without showing it. Printers saved by an older version keep working.
+
+## Security
+
+- The access code is stored in `~/.bambu-mcp/printers.json`. On Windows it is encrypted for your Windows account. On macOS and Linux the file is readable only by you.
+- The server talks only to the printer, on your local network (ports 8883 and 990).
+- The connection is encrypted, but the printer's identity isn't verified, because its certificate can't be checked against a local address. Use it only on a network you trust.
+- No Bambu Lab keys or certificates are included.
+
+## Development
+
+`npm test` builds the server and runs the tests. They use a simulated printer and never contact a real one.
