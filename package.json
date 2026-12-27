@@ -1,28 +1,30 @@
 {
   "name": "@griches/bambu-mcp",
-  "version": "1.0.0",
-  "description": "MCP server for controlling multiple Bambu Lab 3D printers",
+  "version": "2.0.0",
+  "description": "MCP server that starts, pauses, resumes and cancels Bambu Lab prints, each after a confirmation",
   "type": "module",
   "main": "dist/index.js",
   "bin": {
     "bambu-mcp": "dist/index.js"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsc",
     "start": "node dist/index.js",
-    "dev": "tsc --watch"
+    "test": "npm run build && node --test test/*.test.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.12.0",
-    "basic-ftp": "^5.0.5",
-    "mqtt": "^5.10.0",
-    "zod": "^3.24.0"
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "basic-ftp": "^6.2.8",
+    "fflate": "^0.8.4",
+    "mqtt": "^5.18.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
     "typescript": "^5.7.0"
   },
   "engines": {
-    "node": ">=18.0.0"
-  }
+    "node": ">=22.0.0"
+  },
+  "private": true
 }

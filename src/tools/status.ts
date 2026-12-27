@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { FleetManager } from "../fleet-manager.js";
+import { errorText, textResult } from "../types.js";
 import type { PrinterStatus } from "../types.js";
 
 function formatGcodeState(state: string): string {
@@ -130,7 +131,7 @@ function formatStatusMarkdown(
             ? `#${tray.tray_color}`
             : "unknown";
           lines.push(
-            `- Tray ${tray.id}: ${tray.tray_type || "empty"} (${color})`,
+            `- Slot ${Number(unit.id) < 4 ? Number(unit.id) * 4 + Number(tray.id) + 1 : `${unit.id}/${tray.id}`}: ${tray.tray_type || "empty"} (${color})`,
           );
         }
       }
@@ -140,79 +141,27 @@ function formatStatusMarkdown(
   return lines.join("\n");
 }
 
-export function registerStatusTools(
-  server: McpServer,
-  fleet: FleetManager,
-): void {
-  server.tool(
+export function registerStatusTools(server: McpServer, fleet: FleetManager): void {
+  server.registerTool(
     "get_status",
-    "Get current status of a printer (or all printers). Shows print progress, temperatures, speed, AMS, lights, etc.",
     {
-      printer: z
-        .string()
-        .optional()
-        .describe("Printer ID, 'all', or omit for single printer"),
-      detailed: z
-        .boolean()
-        .optional()
-        .describe(
-          "Request full status push from printer (slower but fresh data). Default: false (use cached).",
-        ),
-      format: z
-        .enum(["markdown", "json"])
-        .optional()
-        .describe("Output format. Default: markdown"),
+      description: "Read a printer's current state, progress, temperatures and loaded filament. Changes nothing.",
+      inputSchema: {
+        printer: z.string().optional().describe("Printer ID. Omit when there is only one."),
+        format: z.enum(["markdown", "json"]).optional().describe("Default: markdown"),
+      },
+      annotations: { readOnlyHint: true },
     },
-    async ({ printer, detailed, format }) => {
-      const printers = fleet.resolvePrinters(printer);
-
-      const results = await Promise.allSettled(
-        printers.map(async (conn) => {
-          const status = detailed
-            ? await conn.mqtt.requestStatus()
-            : conn.mqtt.getCachedStatus();
-
-          if (format === "json") {
-            const label =
-              printers.length > 1
-                ? `${conn.config.name || conn.config.id}: `
-                : "";
-            return `${label}${JSON.stringify(status, null, 2)}`;
-          }
-
-          return formatStatusMarkdown(
-            conn.config.name || conn.config.id,
-            status,
-          );
-        }),
-      );
-
-      const text = results
-        .map((r, i) =>
-          r.status === "fulfilled"
-            ? r.value
-            : `## ${printers[i].config.name || printers[i].config.id}\nError: ${(r as PromiseRejectedResult).reason?.message || r.reason}`,
-        )
-        .join("\n\n---\n\n");
-
-      return { content: [{ type: "text" as const, text }] };
-    },
-  );
-
-  server.tool(
-    "get_version",
-    "Get firmware and module version information from a printer.",
-    {
-      printer: z
-        .string()
-        .optional()
-        .describe("Printer ID, 'all', or omit for single printer"),
-    },
-    async ({ printer }) => {
-      return fleet.executeOnPrinters(printer, async (conn) => {
-        const version = await conn.mqtt.getVersion();
-        return JSON.stringify(version, null, 2);
-      });
+    async ({ printer, format }) => {
+      try {
+        const { config, mqtt } = fleet.resolvePrinter(printer);
+        const status = await mqtt.requestStatus();
+        return textResult(
+          format === "json" ? JSON.stringify(status, null, 2) : formatStatusMarkdown(config.name, status),
+        );
+      } catch (error) {
+        return textResult(errorText(error), true);
+      }
     },
   );
 }

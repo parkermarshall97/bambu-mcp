@@ -4,40 +4,33 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { FleetManager } from "./fleet-manager.js";
 import { loadConfig } from "./config.js";
-import { registerManagementTools } from "./tools/management.js";
-import { registerStatusTools } from "./tools/status.js";
-import { registerPrintControlTools } from "./tools/print-control.js";
-import { registerHardwareTools } from "./tools/hardware.js";
+import { Confirmations } from "./confirmations.js";
+import { runSetup } from "./setup.js";
 import { registerFileTools } from "./tools/files.js";
-import { registerCameraTools } from "./tools/camera.js";
-import { registerAmsTools } from "./tools/ams.js";
-import { registerGcodeTools } from "./tools/gcode.js";
-import { registerSigningTools } from "./tools/signing.js";
-
-const server = new McpServer({
-  name: "bambu-farm",
-  version: "1.0.0",
-});
+import { registerJobTools } from "./tools/jobs.js";
+import { registerManagementTools } from "./tools/management.js";
+import { registerStartTool } from "./tools/start.js";
+import { registerStatusTools } from "./tools/status.js";
 
 const fleet = new FleetManager();
 
-// Register all tools
-registerManagementTools(server, fleet);
-registerStatusTools(server, fleet);
-registerPrintControlTools(server, fleet);
-registerHardwareTools(server, fleet);
-registerFileTools(server, fleet);
-registerCameraTools(server, fleet);
-registerAmsTools(server, fleet);
-registerGcodeTools(server, fleet);
-registerSigningTools(server);
+function createServer(): McpServer {
+  const server = new McpServer({ name: "bambu-mcp", version: "2.0.0" });
+  const confirmations = new Confirmations();
+  registerManagementTools(server, fleet);
+  registerStatusTools(server, fleet);
+  registerFileTools(server, fleet);
+  registerStartTool(server, fleet, confirmations);
+  registerJobTools(server, fleet, confirmations);
+  return server;
+}
 
 // Connect to all configured printers on startup
 async function connectConfiguredPrinters(): Promise<void> {
   const config = loadConfig();
   if (config.printers.length === 0) {
     console.error(
-      "No printers configured. Use the add_printer tool to add one.",
+      "No printers configured. Run the setup command to add one.",
     );
     return;
   }
@@ -53,6 +46,7 @@ async function connectConfiguredPrinters(): Promise<void> {
         console.error(
           `Failed to connect to ${printer.name} (${printer.id}): ${err.message}`,
         );
+        throw err;
       }
     }),
   );
@@ -64,10 +58,14 @@ async function connectConfiguredPrinters(): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  if (process.argv[2] === "setup") {
+    await runSetup(process.argv.slice(3));
+    return;
+  }
   // Start MCP server first so it's available immediately
   const transport = new StdioServerTransport();
-  await server.connect(transport);
-  console.error("Bambu Farm MCP server running on stdio.");
+  await createServer().connect(transport);
+  console.error("Bambu MCP server running on stdio.");
 
   // Connect to printers in the background — don't block startup
   connectConfiguredPrinters().catch((err) => {
@@ -76,6 +74,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error("Fatal error:", err);
+  console.error(err instanceof Error ? err.message : err);
   process.exit(1);
 });
